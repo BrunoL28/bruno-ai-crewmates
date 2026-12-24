@@ -1,4 +1,4 @@
-# esquadrao-agentes
+# bruno-ai-crewmates
 
 Um esquadrão de 9 agentes que você instala em qualquer projeto: um planeja, um orquestra, quatro executam, um revisa, um resolve conflitos e um guarda o que foi aprendido. Funciona em **Claude Code, Codex e OpenCode**, e em qualquer outra harness que leia `AGENTS.md`.
 
@@ -70,8 +70,8 @@ Cada agente se identifica em tudo o que publica: `Agente 2 - Xandão`. Os nomes 
 **1. Baixe o setup e instale o comando** (uma vez por máquina):
 
 ```bash
-gh repo clone BrunoL28/esquadrao-agentes ~/esquadrao-agentes
-python3 ~/esquadrao-agentes/spawn --instalar
+gh repo clone BrunoL28/bruno-ai-crewmates ~/bruno-ai-crewmates
+python3 ~/bruno-ai-crewmates/spawn --instalar
 ```
 
 Se ele avisar que falta algo no `PATH`, acrescente a linha indicada ao seu `~/.bashrc` ou `~/.zshrc` e abra outro terminal.
@@ -99,9 +99,9 @@ Abra sua harness em qualquer pasta e cole:
 > ```text
 > Inicie um projeto com o meu esquadrão de agentes.
 >
-> 1. Se ~/esquadrao-agentes não existir, rode: gh repo clone BrunoL28/esquadrao-agentes ~/esquadrao-agentes. Se existir, rode git pull --ff-only nele.
+> 1. Se ~/bruno-ai-crewmates não existir, rode: gh repo clone BrunoL28/bruno-ai-crewmates ~/bruno-ai-crewmates. Se existir, rode git pull --ff-only nele.
 > 2. Se eu não disse, pergunte o nome do projeto e em que pasta criar.
-> 3. Rode: python3 ~/esquadrao-agentes/spawn <pasta>/<nome> --com nenhuma
+> 3. Rode: python3 ~/bruno-ai-crewmates/spawn <pasta>/<nome> --com nenhuma
 > 4. Entre na pasta criada, leia o AGENTS.md e assuma o papel da sessão principal: inicie a abertura do projeto.
 > 5. Antes de lançar o primeiro agente, salve o que levantou nos arquivos do projeto e me peça para reabrir a sessão dentro da pasta. É assim que a harness carrega os agentes e os hooks.
 > ```

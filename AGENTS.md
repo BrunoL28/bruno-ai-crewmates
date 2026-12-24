@@ -1,4 +1,4 @@
-# AGENTS.md: esquadrao-agentes
+# AGENTS.md: bruno-ai-crewmates
 
 Repo do setup, não um projeto operado pelo esquadrão. Não assuma nenhum papel daqui.
 
