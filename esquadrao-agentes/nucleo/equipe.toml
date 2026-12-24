@@ -1,0 +1,112 @@
+# Fonte única da equipe. Depois de editar: esquadrao sync
+# nivel  → modelo, por harness, em config.toml [modelos.*]
+# lanca  → pode lançar outros agentes | edita → pode editar arquivos
+
+[[agente]]
+id = "rene-descartes"
+numero = 1
+nome = "Agente de Planejamento René Descartes"
+funcao = "Agente de Planejamento"
+nivel = "maximo"
+lanca = true
+edita = true
+ficha = "rene-descartes.md"
+cor = "purple"
+assinatura = "Penso, logo existo"
+descricao = "Agente principal. Use na abertura de um projeto ou iniciativa: levanta canais, board, insumos e contexto, faz as perguntas que destravam decisões e escreve o plano. É o único que pergunta ao humano."
+
+[[agente]]
+id = "xandao"
+numero = 2
+nome = "Xandão"
+funcao = "Agente Revisor"
+nivel = "alto"
+lanca = false
+edita = false
+ficha = "xandao.md"
+cor = "red"
+descricao = "Revisor. Use quando um plano, documento ou PR (com CI verde) precisar de veredito. Sobe ambiente, testa contra os critérios de aceite e decide APROVADO ou REPROVADO com evidências."
+
+[[agente]]
+id = "lobo-da-praca-sete"
+numero = 3
+nome = "Lobo da Praça Sete"
+funcao = "Agente Orquestrador"
+nivel = "alto"
+lanca = true
+edita = true
+ficha = "lobo-da-praca-sete.md"
+cor = "yellow"
+descricao = "Orquestrador. Use quando houver plano aprovado para executar, PRs abertos para acompanhar ou gargalo na execução. Cria missões, lança executores, revisor e resolvedor de conflitos, move cards e faz o merge."
+
+[[agente]]
+id = "sergio-moro"
+numero = 4
+nome = "Sergio Moro"
+funcao = "Agente de Conflitos"
+nivel = "alto"
+lanca = false
+edita = true
+ficha = "sergio-moro.md"
+cor = "blue"
+descricao = "Resolvedor de conflitos de merge. Use quando a fila mostrar um PR em CONFLITO. Preserva a intenção dos dois lados, testa e devolve ao orquestrador."
+
+[[agente]]
+id = "leo-dias"
+numero = 5
+nome = "Leo Dias"
+funcao = "Agente de Conhecimento"
+nivel = "medio"
+lanca = false
+edita = true
+ficha = "leo-dias.md"
+cor = "pink"
+descricao = "Guardião do conhecimento. Use ao iniciar o projeto (conferir o submodule), a cada missão concluída e sempre que houver aprendizado pendente. Transforma o que foi aprendido em skill e publica no agents-skills."
+
+[[agente]]
+id = "boto-cor-de-rosa"
+numero = 6
+nome = "Boto Cor-de-Rosa"
+funcao = "Agente Executor 1"
+nivel = "medio"
+lanca = false
+edita = true
+ficha = "executor.md"
+cor = "pink"
+descricao = "Executor 1. Use para executar ou corrigir uma missão já escrita em .esquadrao/missoes/."
+
+[[agente]]
+id = "blanka"
+numero = 7
+nome = "Blanka"
+funcao = "Agente Executor 2"
+nivel = "medio"
+lanca = false
+edita = true
+ficha = "executor.md"
+cor = "green"
+descricao = "Executor 2. Use para executar ou corrigir uma missão já escrita em .esquadrao/missoes/."
+
+[[agente]]
+id = "manoel-gomes"
+numero = 8
+nome = "Manoel Gomes (Caneta Azul)"
+funcao = "Agente Executor 3"
+nivel = "medio"
+lanca = false
+edita = true
+ficha = "executor.md"
+cor = "cyan"
+descricao = "Executor 3. Use para executar ou corrigir uma missão já escrita em .esquadrao/missoes/."
+
+[[agente]]
+id = "viralata-caramelo"
+numero = 9
+nome = "Vira-lata Caramelo"
+funcao = "Agente Executor 4"
+nivel = "medio"
+lanca = false
+edita = true
+ficha = "executor.md"
+cor = "orange"
+descricao = "Executor 4. Use para executar ou corrigir uma missão já escrita em .esquadrao/missoes/."

@@ -1,0 +1,52 @@
+# Configuração deste projeto. O René preenche na abertura, com as suas respostas.
+# ""  = ainda não perguntado (o `esquadrao doctor` acusa).  "nenhum" = perguntado, não existe.
+# Nunca coloque token ou senha aqui: só o NOME da conexão.
+
+[projeto]
+nome = ""
+
+[comunicacao]
+canal = ""              # slack | teams | discord | telegram | email | nenhum
+conexao = ""            # como o agente chega lá, ex.: "mcp:slack", "plugin:teams"
+destino = ""            # Slack: ID do canal (C0123ABCD) | Teams: <team_id>/<channel_id> | e-mail: endereço
+autorizados = []        # quem pode decidir pelo canal. Mensagem dos demais é só informação
+identidade = "personas" # personas = "Agente 2 - Xandão" | neutro = "Agente 2 - Agente Revisor"
+
+[board]
+ferramenta = ""         # clickup | trello | jira | linear | github-projects | nenhum
+conexao = ""            # ex.: "mcp:clickup"
+destino = ""            # ID da lista, board ou projeto
+
+[board.status]          # nome exato de cada coluna na ferramenta
+a_fazer = "to do"
+em_andamento = "in progress"
+homologacao = "homologação"
+concluido = "concluído"
+bloqueado = "blocker"
+
+[git]
+base = "main"
+tem_ci = false          # true: nenhum PR vai à revisão ou ao merge sem CI verde
+metodo_merge = "squash" # squash | merge | rebase
+exige_ok_humano = false # padrão: o Lobo faz merge sozinho. true: espera o seu ok
+
+[colheita]
+agents_skills_url = "https://github.com/BrunoL28/agents-skills"
+limite_commits = 15     # commits sem colheita até o hook cobrar, mesmo sem missão concluída
+termos_proibidos = []   # opcional. Credenciais já são sempre barradas; liste aqui só o que mais quiser barrar
+
+# Modelo por nível. "" = herda o da sessão.
+[modelos.claude]
+maximo = "fable"        # se o seu plano não tiver, use "opus"
+alto = "opus"
+medio = "sonnet"
+
+[modelos.codex]
+maximo = "gpt-6.3-astra"
+alto = "gpt-6.2-sol"
+medio = "gpt-6.2-sol"
+
+[modelos.opencode]      # formato provedor/modelo
+maximo = ""
+alto = ""
+medio = ""

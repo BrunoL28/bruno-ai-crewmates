@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""spawn: instala o esquadrão em um projeto e já abre a sessão com o René.
+
+  python3 spawn                    pergunta o nome do projeto
+  python3 spawn meu-projeto        cria (ou atualiza) e abre a harness
+  spawn .                          instala na pasta atual
+  python3 spawn --instalar         cria o comando `spawn` para usar de qualquer pasta
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parent
+PROMPT = "Leia o AGENTS.md e inicie a abertura do projeto."
+RETOMAR = "Leia o AGENTS.md e retome o projeto de onde parou."
+HARNESS = {
+    "claude": lambda p: ["claude", p],
+    "codex": lambda p: ["codex", p],
+    "opencode": lambda p: ["opencode", "--agent", "rene-descartes", "--prompt", p],
+}
+
+
+def instalar():
+    link = Path.home() / ".local/bin/spawn"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_symlink():
+        link.unlink()
+    elif link.exists():
+        sys.exit(f"erro: {link} já existe e não é deste setup")
+    alvo = AQUI / "spawn"
+    alvo.chmod(0o755)
+    link.symlink_to(alvo)
+    print(f"pronto: {link}")
+    if str(link.parent) not in os.environ.get("PATH", "").split(os.pathsep):
+        print('falta no PATH. Acrescente ao ~/.bashrc ou ~/.zshrc:\n  export PATH="$HOME/.local/bin:$PATH"')
+
+
+def destino(texto):
+    p = Path(texto).expanduser()
+    if p.is_absolute():
+        return p
+    atual = Path.cwd().resolve()
+    # chamado de dentro do setup: o projeto nasce ao lado dele, não dentro
+    return (AQUI.parent if atual == AQUI or AQUI in atual.parents else atual) / p
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("projeto", nargs="?", help="nome ou caminho")
+    a.add_argument("--com", choices=[*HARNESS, "nenhuma"], help="harness a abrir (padrão: a primeira instalada)")
+    a.add_argument("--instalar", action="store_true")
+    a.add_argument("--skills-url", help=argparse.SUPPRESS)
+    o = a.parse_args()
+    if o.instalar:
+        return instalar()
+    nome = o.projeto or (input("Nome do projeto: ").strip() if sys.stdin.isatty() else "")
+    if not nome:
+        a.error("informe o nome do projeto")
+    if o.com in HARNESS and not shutil.which(o.com):
+        sys.exit(f"erro: {o.com} não está instalado")
+    d = destino(nome).resolve()
+    ja_existia = (d / ".esquadrao/config.toml").exists()
+    cmd = [sys.executable, str(AQUI / "bin/esquadrao"), "init", str(d)]
+    if o.skills_url:
+        cmd += ["--skills-url", o.skills_url]
+    r = subprocess.run(cmd)
+    if r.returncode:
+        sys.exit(r.returncode)
+    h = o.com or next((x for x in HARNESS if shutil.which(x)), "nenhuma")
+    if h == "nenhuma":
+        return
+    print(f"\nabrindo {h}...", flush=True)
+    os.chdir(d)
+    c = HARNESS[h](RETOMAR if ja_existia else PROMPT)
+    os.execvp(c[0], c)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit(130)

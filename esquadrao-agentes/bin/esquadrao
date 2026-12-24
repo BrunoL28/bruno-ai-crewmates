@@ -1,0 +1,862 @@
+#!/usr/bin/env python3
+"""esquadrao: instala e opera o esquadrão de agentes em um projeto.
+
+Só biblioteca padrão. Requer Python 3.11+, git e, para PRs, o gh autenticado.
+"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    sys.exit("esquadrao requer Python 3.11 ou mais novo")
+
+VERSAO = "0.2.0"
+AQUI = Path(__file__).resolve().parent.parent
+FONTE = (AQUI / "nucleo").is_dir()               # True no repo do setup, False no projeto
+NUCLEO = AQUI / "nucleo" if FONTE else AQUI
+CONTEXTO_VEREDITO = "esquadrao/veredito"
+INI, FIM = "<!-- ESQUADRAO:START -->", "<!-- ESQUADRAO:END -->"
+GERADO = "Gerado por `esquadrao sync`. Não edite aqui: edite .esquadrao/"
+ESFORCO = {"maximo": "xhigh", "alto": "high", "medio": "medium"}
+STATUS_MISSAO = ["aberta", "em_andamento", "em_revisao", "bloqueada", "concluida", "cancelada"]
+SEGREDO = re.compile(
+    r"sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}"
+    r"|xox[abposr]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|eyJ[\w-]{10,}\.eyJ[\w-]{10,}"
+    r"|(?i:password|passwd|senha|secret|api[_-]?key|token)\s*[:=]\s*[\"']?[^\s\"'<>${}]{8,}")
+W5H2 = ["o quê", "por quê", "onde", "quem", "quando", "como", "quanto"]
+
+
+class Erro(Exception):
+    pass
+
+
+# ---------- utilidades ----------
+
+def rodar(*cmd, cwd=None, ok=False):
+    try:
+        r = subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise Erro(f"comando não encontrado: {cmd[0]}")
+    if r.returncode and not ok:
+        raise Erro(f"falhou: {' '.join(map(str, cmd))}\n{(r.stderr or r.stdout).strip()}")
+    return r
+
+
+def saida(*cmd, cwd=None):
+    return rodar(*cmd, cwd=cwd).stdout.strip()
+
+
+def raiz():
+    """Checkout principal do projeto, mesmo quando chamado de dentro de uma worktree."""
+    r = rodar("git", "worktree", "list", "--porcelain", ok=True)
+    if r.returncode:
+        raise Erro("rode dentro do repositório do projeto")
+    p = Path(r.stdout.splitlines()[0].removeprefix("worktree "))
+    if not (p / ".esquadrao/config.toml").exists():
+        raise Erro(f"{p} não tem o esquadrão instalado (rode `esquadrao init`)")
+    return p
+
+
+def config(r):
+    try:
+        return tomllib.loads((r / ".esquadrao/config.toml").read_text("utf-8"))
+    except tomllib.TOMLDecodeError as e:
+        raise Erro(f".esquadrao/config.toml inválido: {e}")
+
+
+def equipe(base=NUCLEO):
+    return tomllib.loads((base / "equipe.toml").read_text("utf-8"))["agente"]
+
+
+def agente(ident, base=NUCLEO):
+    for a in equipe(base):
+        if ident in (a["id"], str(a["numero"])):
+            return a
+    raise Erro(f"agente desconhecido: {ident}. Opções: {', '.join(a['id'] for a in equipe(base))}")
+
+
+def neutro(cfg):
+    return cfg.get("comunicacao", {}).get("identidade") == "neutro"
+
+
+def identificacao(a, cfg):
+    return f"Agente {a['numero']} - {a['funcao'] if neutro(cfg) else a['nome']}"
+
+
+def assinar(a, texto, cfg):
+    s = f"**{identificacao(a, cfg)}**\n\n{texto.strip()}"
+    if a.get("assinatura") and not neutro(cfg):
+        s += f"\n\n{a['assinatura']}"
+    return s
+
+
+def slug(t):
+    t = unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", t).strip("-")[:40].strip("-")
+
+
+def hoje():
+    return datetime.date.today().isoformat()
+
+
+def por_preencher(texto, *modelos):
+    """Campos <...> do modelo que continuam no texto, sem confundir com <T> ou a < b."""
+    campos = {c for m in modelos for c in re.findall(r"<[^<>\n]+>", m.read_text("utf-8"))}
+    return sorted(c for c in campos if c in texto)
+
+
+def preencher(texto, **v):
+    for k, x in v.items():
+        texto = texto.replace("{{" + k + "}}", str(x))
+    return texto
+
+
+# ---------- sync: gera os adaptadores de cada harness ----------
+
+def corpo(a, cfg, base):
+    t = (base / "agentes/_base.md").read_text("utf-8") + (base / "agentes" / a["ficha"]).read_text("utf-8")
+    return preencher(t, IDENTIFICACAO=identificacao(a, cfg), FUNCAO=a["funcao"], ID=a["id"])
+
+
+def claude_md(a, cfg, base):
+    f = [f"name: {a['id']}", "description: " + json.dumps(a["descricao"], ensure_ascii=False)]
+    modelo = cfg.get("modelos", {}).get("claude", {}).get(a["nivel"])
+    if modelo:
+        f.append(f"model: {modelo}")
+    f.append(f"effort: {ESFORCO[a['nivel']]}")
+    negar = ([] if a["edita"] else ["Edit", "Write", "NotebookEdit"]) + ([] if a["lanca"] else ["Agent"])
+    if negar:
+        f.append("disallowedTools: " + ", ".join(negar))
+    f.append(f"color: {a['cor']}")
+    return "---\n" + "\n".join(f) + f"\n---\n\n<!-- {GERADO} -->\n\n" + corpo(a, cfg, base)
+
+
+def codex_toml(a, cfg, base):
+    m = cfg.get("modelos", {}).get("codex", {}).get(a["nivel"])
+    j = lambda s: json.dumps(s, ensure_ascii=False)
+    linhas = [f"# {GERADO}", f"name = {j(a['id'])}", f"description = {j(a['descricao'])}"]
+    if m:
+        linhas.append(f"model = {j(m)}")
+    linhas.append(f"model_reasoning_effort = {j(ESFORCO[a['nivel']])}")
+    linhas.append("developer_instructions = '''\n" + corpo(a, cfg, base).replace("'''", "```") + "'''")
+    return "\n".join(linhas) + "\n"
+
+
+def opencode_md(a, cfg, base):
+    m = cfg.get("modelos", {}).get("opencode", {}).get(a["nivel"])
+    f = ["description: " + json.dumps(a["descricao"], ensure_ascii=False),
+         "mode: " + ("primary" if a["id"] == "rene-descartes" else "subagent")]
+    if m:
+        f.append(f"model: {m}")
+    return "---\n" + "\n".join(f) + f"\n---\n\n<!-- {GERADO} -->\n\n" + corpo(a, cfg, base)
+
+
+def bloco(texto, novo):
+    novo = f"{INI}\n{novo.strip()}\n{FIM}"
+    if INI in texto and FIM in texto:
+        return texto[:texto.index(INI)] + novo + texto[texto.index(FIM) + len(FIM):]
+    return (texto.rstrip() + "\n\n" if texto.strip() else "") + novo + "\n"
+
+
+def com_hook(atual, comando):
+    """Acrescenta o hook Stop sem mexer nos hooks que já existem."""
+    stop = atual.setdefault("hooks", {}).setdefault("Stop", [])
+    for g in stop:
+        g["hooks"] = [h for h in g.get("hooks", []) if not re.search(r"esquadrao\"? hook-stop", h.get("command", ""))]
+    stop[:] = [g for g in stop if g["hooks"]]
+    stop.append({"hooks": [{"type": "command", "command": comando, "timeout": 30}]})
+    return atual
+
+
+def ler_json(p):
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text("utf-8"))
+    except json.JSONDecodeError as e:
+        raise Erro(f"{p} não é JSON válido: {e}")
+
+
+def gerar(r):
+    """Mapa caminho → conteúdo de tudo que é derivado de .esquadrao/."""
+    cfg, base = config(r), r / ".esquadrao"
+    out = {}
+    for a in equipe(base):
+        out[f".claude/agents/{a['id']}.md"] = claude_md(a, cfg, base)
+        out[f".opencode/agents/{a['id']}.md"] = opencode_md(a, cfg, base)
+        if a["id"] != "rene-descartes":          # no Codex a sessão principal assume via AGENTS.md
+            out[f".codex/agents/{a['id']}.toml"] = codex_toml(a, cfg, base)
+    linhas = ["| Id | Identificação | Função | Ficha |", "|---|---|---|---|"]
+    linhas += [f"| `{a['id']}` | {identificacao(a, cfg)} | {a['funcao']} | `.esquadrao/agentes/{a['ficha']}` |"
+               for a in equipe(base)]
+    b = preencher((base / "modelos/bloco-agents.md").read_text("utf-8"), TABELA="\n".join(linhas))
+    ag = r / "AGENTS.md"
+    out["AGENTS.md"] = bloco(ag.read_text("utf-8") if ag.exists() else "", b)
+    cl = r / "CLAUDE.md"
+    texto = cl.read_text("utf-8") if cl.exists() else ""
+    if not re.search(r"^@AGENTS\.md\s*$", texto, re.M):     # quem já importa AGENTS.md não precisa do bloco
+        texto = bloco(texto, b)
+    out["CLAUDE.md"] = texto
+    s = com_hook(ler_json(r / ".claude/settings.json"),
+                 'python3 "$CLAUDE_PROJECT_DIR/.esquadrao/bin/esquadrao" hook-stop')
+    s["agent"] = "rene-descartes"
+    out[".claude/settings.json"] = json.dumps(s, indent=2, ensure_ascii=False) + "\n"
+    h = com_hook(ler_json(r / ".codex/hooks.json"),
+                 'python3 "$(git rev-parse --show-toplevel)/.esquadrao/bin/esquadrao" hook-stop')
+    out[".codex/hooks.json"] = json.dumps(h, indent=2, ensure_ascii=False) + "\n"
+    cx = r / ".codex/config.toml"
+    if not cx.exists() or GERADO in cx.read_text("utf-8"):
+        m = cfg.get("modelos", {}).get("codex", {}).get("maximo")
+        out[".codex/config.toml"] = f"# {GERADO}config.toml\n" + (f'model = "{m}"\n' if m else "") + \
+            'model_reasoning_effort = "high"\n\n[agents]\nmax_concurrent_threads_per_session = 6\n'
+    return out
+
+
+def cmd_sync(a):
+    r = raiz()
+    velhos = []
+    for rel, txt in gerar(r).items():
+        p = r / rel
+        if not p.exists() or p.read_text("utf-8") != txt:
+            velhos.append(rel)
+            if not a.check:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(txt, "utf-8")
+    if a.check and velhos:
+        raise Erro("desatualizado, rode `esquadrao sync`:\n  " + "\n  ".join(velhos))
+    print("sync: " + (f"{len(velhos)} arquivo(s) atualizado(s)" if velhos else "tudo em dia"))
+
+
+# ---------- init ----------
+
+def ligar(link, alvo):
+    if link.is_symlink():
+        if os.readlink(link) == str(alvo):
+            return
+        link.unlink()
+    elif link.exists():
+        print(f"aviso: {link} já existe e não é um link; mantido como está")
+        return
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(alvo)
+
+
+def preparar_clone(r):
+    """O que não vai no git: submodule baixado, links e hook pre-push."""
+    if (r / ".gitmodules").exists() and not (r / ".agents-skills/.agents").exists():
+        rodar("git", "submodule", "update", "--init", ".agents-skills", cwd=r)
+    if (r / ".agents-skills").exists():
+        ligar(r / ".agents", ".agents-skills/.agents")
+        ligar(r / ".claude/skills", "../.agents-skills/.agents/skills")
+    hooks = Path(saida("git", "rev-parse", "--path-format=absolute", "--git-path", "hooks", cwd=r))
+    hk = hooks / "pre-push"
+    if hk.exists() and "esquadrao" not in hk.read_text("utf-8", "replace"):
+        print(f"aviso: {hk} já existe. Acrescente: python3 .esquadrao/bin/esquadrao pre-push")
+    else:
+        hooks.mkdir(parents=True, exist_ok=True)
+        hk.write_text('#!/bin/sh\nexec python3 "$(git rev-parse --show-toplevel)/.esquadrao/bin/esquadrao" pre-push\n')
+        hk.chmod(0o755)
+
+
+def cmd_preparar_clone(a):
+    preparar_clone(raiz())
+    print("clone pronto")
+
+
+def cmd_init(a):
+    if not FONTE:
+        raise Erro("rode o init a partir do repo do setup, não da cópia dentro do projeto")
+    r = Path(a.destino).expanduser().resolve()
+    if r == AQUI or AQUI in r.parents:
+        raise Erro("escolha um destino fora do repo do setup")
+    r.mkdir(parents=True, exist_ok=True)
+    if not (r / ".git").exists():
+        rodar("git", "init", "-b", "main", cwd=r)
+    nome, eq = a.nome or r.name, r / ".esquadrao"
+    novo = not (eq / "config.toml").exists()
+
+    # núcleo: sempre sobrescrito. config, missões e aprendizados: nunca.
+    for d in ("agentes", "protocolos", "modelos"):
+        shutil.rmtree(eq / d, ignore_errors=True)
+        shutil.copytree(NUCLEO / d, eq / d)
+    shutil.copy(NUCLEO / "equipe.toml", eq / "equipe.toml")
+    (eq / "bin").mkdir(exist_ok=True)
+    shutil.copy(AQUI / "bin/esquadrao", eq / "bin/esquadrao")
+    for d in ("missoes", "vereditos"):
+        (eq / d).mkdir(exist_ok=True)
+        (eq / d / ".gitkeep").touch()
+    (eq / "VERSAO").write_text(VERSAO + "\n")
+    if novo:
+        c = (NUCLEO / "config.exemplo.toml").read_text("utf-8")
+        c = c.replace('nome = ""', f"nome = {json.dumps(nome, ensure_ascii=False)}", 1)
+        if a.skills_url:
+            c = c.replace("https://github.com/BrunoL28/agents-skills", a.skills_url)
+        (eq / "config.toml").write_text(c, "utf-8")
+    if not (eq / "aprendizados.md").exists():
+        (eq / "aprendizados.md").write_text(
+            "# Aprendizados\n\n> Escrito por `esquadrao aprendi`, resolvido pelo Leo Dias com "
+            "`esquadrao colheita resolver`.\n\n", "utf-8")
+    cfg = config(r)
+
+    if not (r / ".agents-skills").exists():
+        rodar("git", "submodule", "add", "-b", "main", cfg["colheita"]["agents_skills_url"], ".agents-skills", cwd=r)
+    ref = r / ".agents-skills/.agents/skills/self-managed-project/references"
+    if ref.is_dir():
+        for origem, dest in [(f"{n}.template.md", f"{n}.md") for n in
+                             ("README", "CONTEXT", "IMPLEMENTATION_PLAN", "NEXT_UP", "CLAUDE", "AGENTS")] + \
+                            [("gitignore.template", ".gitignore")]:
+            if (ref / origem).exists() and not (r / dest).exists():
+                t = (ref / origem).read_text("utf-8").replace("<project-name>", nome).replace("YYYY-MM-DD", hoje())
+                (r / dest).write_text(t, "utf-8")
+    for d in ("archive", "INPUTS"):
+        (r / d).mkdir(exist_ok=True)
+        (r / d / ".gitkeep").touch()
+    (r / "tmp").mkdir(exist_ok=True)
+    gi = r / ".gitignore"
+    t = gi.read_text("utf-8") if gi.exists() else ""
+    falta = [x for x in (".worktrees/", "tmp/", "/.agents", "/.claude/skills", ".env") if x not in t.splitlines()]
+    if falta:
+        gi.write_text(t.rstrip() + "\n\n# --- Esquadrão ---\n" + "\n".join(falta) + "\n", "utf-8")
+
+    preparar_clone(r)
+    os.chdir(r)
+    cmd_sync(argparse.Namespace(check=False))
+    print(f"\nEsquadrão {VERSAO} {'instalado' if novo else 'atualizado'} em {r}")
+    print("Abra a harness nessa pasta. No Codex, aceite o projeto como confiável e aprove o hook em /hooks.")
+
+
+# ---------- doctor ----------
+
+def pendencias_config(cfg):
+    c, b, p = cfg.get("comunicacao", {}), cfg.get("board", {}), []
+    for sec, chave, d in (("comunicacao", "canal", c), ("board", "ferramenta", b)):
+        v = d.get(chave, "")
+        if not v:
+            p.append(f"[{sec}] {chave}: ainda não perguntado")
+        elif v != "nenhum":
+            p += [f"[{sec}] {k}: falta preencher" for k in ("conexao", "destino") if not d.get(k)]
+    if c.get("canal") not in ("", "nenhum", None) and not c.get("autorizados"):
+        p.append("[comunicacao] autorizados: quem pode decidir pelo canal?")
+    return p
+
+
+def cmd_doctor(a):
+    r = raiz()
+    cfg = config(r)
+    itens = [(shutil.which("git"), "git instalado"), (shutil.which("gh"), "gh instalado")]
+    if shutil.which("gh"):
+        itens.append((rodar("gh", "auth", "status", ok=True).returncode == 0, "gh autenticado (gh auth login)"))
+    itens += [
+        ((r / ".agents/skills").is_dir(), "skills em .agents/skills (esquadrao preparar-clone)"),
+        ((r / ".claude/skills").is_dir(), "skills em .claude/skills (esquadrao preparar-clone)"),
+        (rodar("git", "remote", "get-url", "origin", cwd=r, ok=True).returncode == 0, "repo com remoto origin"),
+        (all((r / k).exists() and (r / k).read_text("utf-8") == v for k, v in gerar(r).items()),
+         "arquivos das harnesses em dia (esquadrao sync)"),
+        (not cobrancas(r, cfg), "colheita em dia (esquadrao colheita status)"),
+    ]
+    itens += [(False, "config " + x) for x in pendencias_config(cfg)]
+    for ok, t in itens:
+        print(("ok     " if ok else "FALTA  ") + t)
+    return 0 if all(ok for ok, _ in itens) else 1
+
+
+def cmd_assinar(a):
+    texto = " ".join(a.texto) if a.texto else sys.stdin.read()
+    if not texto.strip():
+        raise Erro("texto vazio")
+    print(assinar(agente(a.agente), texto, config(raiz())))
+
+
+# ---------- missões ----------
+
+def ler_missao(p):
+    m = re.match(r"---\n(.*?)\n---\n", p.read_text("utf-8"), re.S)
+    if not m:
+        raise Erro(f"{p}: cabeçalho ausente")
+    d = {k.strip(): v.strip() for k, _, v in (l.partition(":") for l in m[1].splitlines()) if k.strip()}
+    d["_arquivo"] = p
+    return d
+
+
+def missoes(r):
+    return [ler_missao(p) for p in sorted((r / ".esquadrao/missoes").glob("M-*.md"))]
+
+
+def achar_missao(r, ident):
+    for m in missoes(r):
+        if m["id"].lower() == ident.lower():
+            return m
+    raise Erro(f"missão {ident} não existe")
+
+
+def gravar_missao(m, **campos):
+    p = m["_arquivo"]
+    _, cab, resto = p.read_text("utf-8").split("---\n", 2)
+    for k, v in campos.items():
+        cab, n = re.subn(rf"^{k}:.*$", lambda _: f"{k}: {v}", cab, flags=re.M)
+        if n != 1:
+            raise Erro(f"{p}: campo {k} ausente ou repetido")
+    p.write_text(f"---\n{cab}---\n{resto}", "utf-8")
+    m.update(campos)
+
+
+def cmd_missao(a):
+    r = raiz()
+    if a.acao == "listar":
+        for m in missoes(r):
+            print(f"{m['id']}  {m['status']:<13} {m['executor']:<18} colheita:{m['colheita']:<9} {m['titulo']}")
+        return
+    if a.acao == "status":
+        m = achar_missao(r, a.id)
+        gravar_missao(m, status=a.status)
+        print(f"{m['id']}: {a.status}")
+        return
+    ex = agente(a.agente)
+    if ex["ficha"] != "executor.md":
+        raise Erro(f"{ex['id']} não é executor")
+    n = max((int(m["id"][2:]) for m in missoes(r)), default=0) + 1
+    ident = f"M-{n:03d}"
+    titulo = " ".join(a.titulo.split())
+    nome = f"{ident}-{slug(titulo)}"
+    p = r / ".esquadrao/missoes" / f"{nome}.md"
+    p.write_text(preencher((r / ".esquadrao/modelos/missao.md").read_text("utf-8"), ID=ident, TITULO=titulo,
+                           EXECUTOR=ex["id"], CARD=a.card or "nenhum", BRANCH=nome.lower()), "utf-8")
+    print(p.relative_to(r))
+
+
+def cmd_worktree(a):
+    r = raiz()
+    m = achar_missao(r, a.id)
+    w = r / ".worktrees" / m["id"].lower()
+    if a.acao == "criar":
+        vazios = por_preencher(m["_arquivo"].read_text("utf-8"), r / ".esquadrao/modelos/missao.md")
+        if vazios:
+            raise Erro(f"{m['_arquivo'].name} tem campos por preencher: {', '.join(vazios[:3])}")
+        base = config(r)["git"]["base"]
+        tem = rodar("git", "fetch", "origin", base, cwd=r, ok=True).returncode == 0
+        rodar("git", "worktree", "add", "-b", m["branch"], w, f"origin/{base}" if tem else base, cwd=r)
+        # submodule e links não acompanham a worktree: aponta para os do checkout principal
+        ligar(w / ".agents", r / ".agents-skills/.agents")
+        ligar(w / ".claude/skills", r / ".agents-skills/.agents/skills")
+        gravar_missao(m, status="em_andamento")
+        print(f"worktree: {w}\nbranch:   {m['branch']}\nmissão:   {m['_arquivo']}")
+        if (r / ".env").exists():
+            print("aviso: o .env não acompanha a worktree. Copie se a missão precisar.")
+    else:
+        if rodar("git", "status", "--porcelain", cwd=w).stdout.strip() and not a.forcar:
+            raise Erro(f"{w} tem mudanças sem commit (use --forcar para descartar)")
+        if m["status"] not in ("concluida", "cancelada") and not a.forcar:
+            raise Erro(f"{m['id']} está {m['status']}; conclua ou cancele antes (ou --forcar)")
+        rodar("git", "worktree", "remove", "--force", w, cwd=r)
+        rodar("git", "branch", "-D", m["branch"], cwd=r, ok=True)
+        print(f"{m['id']}: worktree removida")
+
+
+# ---------- pull requests ----------
+
+CAMPOS_PR = "number,title,headRefName,headRefOid,isDraft,mergeable,state,baseRefName,statusCheckRollup"
+
+
+def gh_json(*args, cwd):
+    return json.loads(saida("gh", *args, cwd=cwd))
+
+
+def estado_checks(rollup):
+    """(ci, veredito), com ci em nenhum|pendente|falhou|ok."""
+    ultimo, veredito = {}, None
+    for c in rollup or []:
+        if c.get("context"):
+            if c["context"] == CONTEXTO_VEREDITO:
+                veredito = {"SUCCESS": "aprovado", "FAILURE": "reprovado"}.get(c.get("state"))
+                continue
+            k, q = c["context"], c.get("startedAt") or ""
+            e = {"SUCCESS": "ok", "PENDING": "pendente", "EXPECTED": "pendente"}.get(c.get("state"), "falhou")
+        else:
+            k, q = (c.get("workflowName"), c.get("name")), c.get("startedAt") or ""
+            e = "pendente" if c.get("status") != "COMPLETED" else \
+                "ok" if c.get("conclusion") in ("SUCCESS", "NEUTRAL", "SKIPPED") else "falhou"
+        if k not in ultimo or q >= ultimo[k][0]:         # reexecução substitui a anterior
+            ultimo[k] = (q, e)
+    es = {e for _, e in ultimo.values()}
+    ci = "nenhum" if not es else "falhou" if "falhou" in es else "pendente" if "pendente" in es else "ok"
+    return ci, veredito
+
+
+def acao(pr, cfg):
+    ci, v = estado_checks(pr.get("statusCheckRollup"))
+    if pr.get("isDraft"):
+        return "AGUARDAR", "draft, com o executor"
+    if pr.get("mergeable") == "CONFLICTING":
+        return "CONFLITO", "lançar sergio-moro"
+    if ci == "falhou":
+        return "CI_FALHOU", "devolver ao executor com o log"
+    if ci == "pendente" or (ci == "nenhum" and cfg["git"].get("tem_ci")):
+        return "AGUARDAR", "CI não terminou"
+    if v == "reprovado":
+        return "CORRIGIR", "devolver ao executor com o veredito"
+    if v is None:
+        return "REVISAR", "lançar xandao"
+    if pr.get("mergeable") != "MERGEABLE":
+        return "AGUARDAR", "GitHub ainda calcula se há conflito"
+    return "MERGE", f"esquadrao merge {pr['number']}"
+
+
+def cmd_fila(a):
+    r = raiz()
+    cfg = config(r)
+    fim = time.monotonic() + a.limite * 60
+    while True:
+        prs = gh_json("pr", "list", "--state", "open", "--base", cfg["git"]["base"], "--limit", "100",
+                      "--json", CAMPOS_PR, cwd=r)
+        linhas = [(p, *acao(p, cfg)) for p in prs]
+        if not a.esperar or not prs or any(x[1] != "AGUARDAR" for x in linhas) or time.monotonic() >= fim:
+            break
+        time.sleep(a.intervalo)
+    if a.json:
+        print(json.dumps([{"pr": p["number"], "branch": p["headRefName"], "sha": p["headRefOid"], "acao": x,
+                           "detalhe": d} for p, x, d in linhas], ensure_ascii=False, indent=2))
+        return
+    if not linhas:
+        print("nenhum PR aberto")
+    for p, x, d in linhas:
+        print(f"#{p['number']:<5} {x:<10} {p['headRefName']:<34} {d}")
+
+
+def validar_veredito(r, res, t):
+    baixo, falta = t.lower(), []
+    for s in ["evidências", "encaminhamento"] + (["critérios de aceite"] if res == "aprovado" else []):
+        if not re.search(rf"^#+ *{s}", baixo, re.M):
+            falta.append(f"seção '{s}'")
+    if res == "reprovado":
+        falta += [f"5W2H '{w}'" for w in W5H2 if not re.search(rf"\*\*{w}\*\*", baixo)]
+    sobra = por_preencher(t, *(r / ".esquadrao/modelos").glob("veredito-*.md"))
+    if sobra:
+        falta.append("preencher " + ", ".join(sobra[:3]))
+    if re.search(r"^\s*- \[ \]", t, re.M) and res == "aprovado":
+        falta.append("critério de aceite desmarcado não pode ser aprovado")
+    if SEGREDO.search(t):
+        falta.append("remover o que parece ser um segredo")
+    if falta:
+        raise Erro("veredito incompleto:\n  - " + "\n  - ".join(falta))
+
+
+def cmd_veredito(a):
+    r = raiz()
+    cfg, x = config(r), agente("xandao")
+    texto = Path(a.arquivo).read_text("utf-8")
+    validar_veredito(r, a.resultado, texto)
+    corpo_ = assinar(x, f"# VEREDITO: {a.resultado.upper()}\n\n{texto}", cfg)
+    if a.doc:
+        p = r / ".esquadrao/vereditos" / f"{datetime.datetime.now():%Y-%m-%d-%H%M%S}-{slug(Path(a.doc).stem)}-{a.resultado}.md"
+        d = r / a.doc
+        if not d.is_file():
+            raise Erro(f"documento não encontrado: {a.doc}")
+        h = hashlib.sha256(d.read_bytes()).hexdigest()
+        p.write_text(f"{corpo_}\n\nDocumento: `{a.doc}` (sha256 `{h[:12]}`)\n", "utf-8")
+        print(p.relative_to(r))
+        return
+    if not a.pr or not a.sha:
+        raise Erro("informe o PR e o --sha avaliado (ou --doc para documento)")
+    pr = gh_json("pr", "view", a.pr, "--json", CAMPOS_PR, cwd=r)
+    if pr["headRefOid"] != a.sha:
+        raise Erro(f"o PR mudou: avaliado {a.sha[:9]}, atual {pr['headRefOid'][:9]}. Revise de novo.")
+    tmp = r / "tmp" / f"comentario-{pr['number']}.md"
+    tmp.parent.mkdir(exist_ok=True)
+    tmp.write_text(f"{corpo_}\n\nCommit avaliado: {a.sha}\n", "utf-8")
+    url = saida("gh", "pr", "comment", pr["number"], "--body-file", tmp, cwd=r)
+    rodar("gh", "api", "-X", "POST", f"repos/{{owner}}/{{repo}}/statuses/{a.sha}",
+          "-f", "state=" + ("success" if a.resultado == "aprovado" else "failure"),
+          "-f", f"context={CONTEXTO_VEREDITO}", "-f", f"description={a.resultado.upper()}", cwd=r)
+    print(f"{a.resultado.upper()} #{pr['number']} em {a.sha[:9]}\n{url}")
+
+
+def cmd_merge(a):
+    r = raiz()
+    cfg = config(r)
+    pr = gh_json("pr", "view", a.pr, "--json", CAMPOS_PR, cwd=r)
+    if pr["state"] != "OPEN" or pr["baseRefName"] != cfg["git"]["base"]:
+        raise Erro(f"PR #{pr['number']} não está aberto contra {cfg['git']['base']}")
+    x, d = acao(pr, cfg)
+    if x != "MERGE":
+        raise Erro(f"PR #{pr['number']} não pode entrar: {x} ({d})")
+    if cfg["git"].get("exige_ok_humano") and not a.ok_humano:
+        raise Erro("este projeto exige ok humano. Peça pelo René e repita com --ok-humano")
+    rodar("gh", "pr", "merge", pr["number"], "--" + cfg["git"].get("metodo_merge", "squash"),
+          "--match-head-commit", pr["headRefOid"], cwd=r)
+    print(f"merge feito: #{pr['number']}")
+    for m in missoes(r):
+        if m["branch"] == pr["headRefName"]:
+            gravar_missao(m, status="concluida", pr=f"#{pr['number']}")
+            print(f"{m['id']}: concluída, colheita pendente. Próximo: mover o card e lançar o leo-dias")
+            break
+    else:
+        print("aviso: nenhuma missão com essa branch")
+
+
+# ---------- colheita ----------
+
+ITEM = re.compile(r"^- \[(.)\] `(A-\w+)` (.*)$")
+
+
+def aprendizados(r):
+    p = r / ".esquadrao/aprendizados.md"
+    return [(m[2], m[1] == "x", m[3]) for m in map(ITEM.match, p.read_text("utf-8").splitlines()) if m]
+
+
+def skills(r):
+    d = r / ".agents-skills/.agents/skills"
+    return {p.parent.name for p in d.glob("*/SKILL.md")}
+
+
+def cmd_aprendi(a):
+    r = raiz()
+    agente(a.agente)
+    if a.missao:
+        achar_missao(r, a.missao)
+    texto = " ".join(a.texto.split())
+    if SEGREDO.search(texto):
+        raise Erro("parece conter um segredo; reescreva sem o valor")
+    ident = "A-" + hashlib.sha1(f"{time.time_ns()}{os.getpid()}{texto}".encode()).hexdigest()[:6]
+    with open(r / ".esquadrao/aprendizados.md", "a", encoding="utf-8") as f:     # append: seguro em paralelo
+        f.write(f"- [ ] `{ident}` {hoje()} {a.agente} {a.missao.upper() if a.missao else 'avulso'} | {texto}\n")
+    print(ident)
+
+
+def abertos(r, missao=None):
+    return [(i, t) for i, ok, t in aprendizados(r)
+            if not ok and (missao is None or f" {missao} " in t.split("|")[0])]
+
+
+def commits_sem_colheita(r):
+    p = r / ".esquadrao/ultima-colheita"
+    faixa = "HEAD"
+    if p.exists():
+        faixa = p.read_text().strip() + "..HEAD"
+    x = rodar("git", "rev-list", "--count", "--no-merges", faixa, cwd=r, ok=True)
+    return int(x.stdout) if x.returncode == 0 else 0
+
+
+def cobrancas(r, cfg):
+    c = [f"{m['id']} concluída sem colheita" for m in missoes(r)
+         if m["status"] == "concluida" and m["colheita"] == "pendente"]
+    n, lim = commits_sem_colheita(r), cfg.get("colheita", {}).get("limite_commits", 15)
+    if lim and n >= lim:
+        c.append(f"{n} commits desde a última colheita")
+    return c
+
+
+def sub(r):
+    s = r / ".agents-skills"
+    if not (s / ".git").exists():
+        raise Erro(".agents-skills não está baixado (esquadrao preparar-clone)")
+    return s
+
+
+def vazamentos(diff, cfg):
+    termos = [t for t in cfg.get("colheita", {}).get("termos_proibidos", []) if t.strip()]
+    achados = []
+    for l in diff.splitlines():
+        if not l.startswith("+") or l.startswith("+++"):
+            continue
+        if SEGREDO.search(l):
+            achados.append("possível segredo: " + l[1:60] + "...")
+        achados += [f"termo proibido '{t}': {l[1:100]}" for t in termos if t.lower() in l.lower()]
+    return achados
+
+
+def publicar(r, cfg, msg):
+    s = sub(r)
+    if saida("git", "branch", "--show-current", cwd=s) != "main":
+        raise Erro("o submodule está fora da main. Rode `esquadrao colheita preparar`")
+    if SEGREDO.search(msg) or vazamentos("+" + msg, cfg):
+        raise Erro("a mensagem de commit cita segredo ou termo proibido")
+    rodar("git", "add", "-A", cwd=s)
+    nomes = saida("git", "diff", "--name-only", "origin/main", cwd=s).splitlines()
+    if not nomes:
+        raise Erro("nada para publicar")
+    if any(n.startswith(".agents/skills/self-managed-project/") for n in nomes):
+        raise Erro("self-managed-project é canônica: só por PR aprovado pelo Bruno")
+    v = vazamentos(saida("git", "diff", "origin/main", cwd=s), cfg)
+    v += [f"termo proibido no nome do arquivo: {n}" for n in nomes if vazamentos("+" + n, cfg)]
+    if v:
+        raise Erro("não publicado:\n  " + "\n  ".join(v))
+    for script in ("lint-skills.py", "build-catalog.py"):
+        if (s / "scripts" / script).exists():
+            rodar(sys.executable, f"scripts/{script}", cwd=s)
+    rodar("git", "add", "-A", cwd=s)
+    if saida("git", "diff", "--cached", "--name-only", cwd=s):
+        rodar("git", "commit", "-m", msg, cwd=s)
+    rodar("git", "pull", "--rebase", "origin", "main", cwd=s)
+    rodar("git", "push", "origin", "main", cwd=s)
+    rodar("git", "add", ".agents-skills", cwd=r)
+    print(f"publicado: agents-skills {saida('git', 'rev-parse', '--short', 'HEAD', cwd=s)}")
+
+
+def publicado(r):
+    s = sub(r)
+    return not saida("git", "status", "--porcelain", cwd=s) and \
+        rodar("git", "merge-base", "--is-ancestor", "HEAD", "origin/main", cwd=s, ok=True).returncode == 0
+
+
+def cmd_colheita(a):
+    r = raiz()
+    cfg = config(r)
+    if a.acao == "status":
+        for i, t in abertos(r):
+            print(f"ANOTAÇÃO  {i} {t}")
+        cs = cobrancas(r, cfg)
+        print("\n".join("PENDENTE  " + c for c in cs) or "nenhuma missão devendo colheita")
+        return 1 if cs else 0
+    if a.acao == "catalogo":
+        for n in sorted(skills(r)):
+            t = (r / ".agents-skills/.agents/skills" / n / "SKILL.md").read_text("utf-8")
+            d = re.search(r"^description:\s*(.+)$", t, re.M)
+            print(f"{n}: {d[1].strip(chr(34)) if d else '(sem descrição)'}\n")
+        return
+    if a.acao == "preparar":
+        s = sub(r)
+        if saida("git", "status", "--porcelain", cwd=s):
+            raise Erro(".agents-skills tem mudanças sem commit; publique ou descarte antes")
+        rodar("git", "checkout", "main", cwd=s)
+        rodar("git", "pull", "--ff-only", "origin", "main", cwd=s)
+        print("agents-skills em main, atualizado")
+    elif a.acao == "publicar":
+        publicar(r, cfg, a.mensagem)
+    elif a.acao == "resolver":
+        if a.skill:
+            if a.skill not in skills(r):
+                raise Erro(f"skill '{a.skill}' não existe no agents-skills")
+            if not publicado(r):
+                raise Erro("o agents-skills tem mudança não publicada (esquadrao colheita publicar)")
+            fim = f"→ {a.skill}@{saida('git', 'rev-parse', '--short', 'HEAD', cwd=sub(r))}"
+        else:
+            fim = f"→ descartado: {a.descartar}"
+        p = r / ".esquadrao/aprendizados.md"
+        t = p.read_text("utf-8")
+        alvo = re.compile(rf"^- \[ \] `{re.escape(a.id)}` (.*)$", re.M)
+        if len(alvo.findall(t)) != 1:
+            raise Erro(f"{a.id} não encontrado ou já resolvido")
+        p.write_text(alvo.sub(lambda m: f"- [x] `{a.id}` {m[1]} {fim}", t), "utf-8")
+        print(f"{a.id} {fim}")
+    elif a.acao == "fechar":
+        if not re.match(r"Harvest: \S", a.linha):
+            raise Erro("a linha precisa começar com 'Harvest: '")
+        m = achar_missao(r, a.id) if a.id else None
+        falta = abertos(r, m["id"] if m else None)
+        if falta:
+            raise Erro("ainda há aprendizado aberto:\n  " + "\n  ".join(f"{i} {t}" for i, t in falta))
+        if (r / ".agents-skills").exists() and not publicado(r):
+            raise Erro("o agents-skills tem mudança não publicada")
+        if m:
+            gravar_missao(m, colheita="feita")
+        if not cobrancas(r, {"colheita": {"limite_commits": 0}}):
+            h = rodar("git", "rev-parse", "HEAD", cwd=r, ok=True)
+            if h.returncode == 0:
+                (r / ".esquadrao/ultima-colheita").write_text(h.stdout)
+        print(f"colheita fechada. Registre no NEXT_UP.md:\n{a.linha}")
+
+
+# ---------- hooks ----------
+
+def cmd_hook_stop(a):
+    """Fim de turno (Claude Code e Codex). Nunca quebra a sessão e cobra uma vez por turno."""
+    try:
+        e = json.loads(sys.stdin.read() or "{}")
+        if e.get("stop_hook_active"):
+            return
+        r = raiz()
+        c = cobrancas(r, config(r))
+        if c:
+            print(json.dumps({"decision": "block", "reason":
+                "Colheita pendente: " + "; ".join(c) + ". Lance o agente leo-dias para seguir "
+                ".esquadrao/protocolos/colheita.md. Se depender do humano ou outra tarefa estiver no meio, "
+                "diga isso em uma linha e encerre."}, ensure_ascii=False))
+    except Exception:
+        return
+
+
+def cmd_pre_push(a):
+    r = raiz()
+    cfg = config(r)
+    alvo = f"refs/heads/{cfg['git']['base']}"
+    if not any(l.split()[2:3] == [alvo] for l in sys.stdin.read().splitlines()):
+        return
+    c = cobrancas(r, {"colheita": {"limite_commits": 0}})
+    if c:
+        raise Erro("push para a base recusado: " + "; ".join(c) + "\nVeja .esquadrao/protocolos/colheita.md")
+
+
+# ---------- linha de comando ----------
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="esquadrao", description=__doc__.splitlines()[0])
+    p.add_argument("--version", action="version", version=VERSAO)
+    s = p.add_subparsers(dest="cmd", required=True)
+
+    def novo(nome, f, ajuda):
+        x = s.add_parser(nome, help=ajuda)
+        x.set_defaults(f=f)
+        return x
+
+    x = novo("init", cmd_init, "instala ou atualiza o esquadrão em um projeto")
+    x.add_argument("destino"); x.add_argument("--nome"); x.add_argument("--skills-url")
+    x = novo("sync", cmd_sync, "regenera os arquivos de cada harness")
+    x.add_argument("--check", action="store_true")
+    novo("doctor", cmd_doctor, "confere ambiente, conexões e pendências")
+    novo("preparar-clone", cmd_preparar_clone, "submodule, links e hook em um clone novo")
+    x = novo("assinar", cmd_assinar, "identifica o agente em uma mensagem")
+    x.add_argument("agente"); x.add_argument("texto", nargs="*")
+
+    x = novo("missao", cmd_missao, "cria, lista e muda o status de missões").add_subparsers(dest="acao", required=True)
+    y = x.add_parser("nova"); y.add_argument("titulo"); y.add_argument("--agente", required=True); y.add_argument("--card")
+    x.add_parser("listar")
+    y = x.add_parser("status"); y.add_argument("id"); y.add_argument("status", choices=STATUS_MISSAO)
+
+    x = novo("worktree", cmd_worktree, "espaço isolado por missão")
+    x.add_argument("acao", choices=["criar", "remover"]); x.add_argument("id"); x.add_argument("--forcar", action="store_true")
+
+    x = novo("fila", cmd_fila, "o que cada PR aberto precisa agora")
+    x.add_argument("--esperar", action="store_true", help="só retorna quando algum PR exigir ação")
+    x.add_argument("--limite", type=float, default=9, help="minutos de espera (padrão 9)")
+    x.add_argument("--intervalo", type=float, default=30, help="segundos entre consultas")
+    x.add_argument("--json", action="store_true")
+    x = novo("veredito", cmd_veredito, "publica APROVADO ou REPROVADO com evidências")
+    x.add_argument("pr", nargs="?"); x.add_argument("resultado", choices=["aprovado", "reprovado"])
+    x.add_argument("--sha"); x.add_argument("--doc"); x.add_argument("--arquivo", required=True)
+    x = novo("merge", cmd_merge, "merge só com CI, veredito e sem conflito")
+    x.add_argument("pr"); x.add_argument("--ok-humano", action="store_true")
+
+    x = novo("aprendi", cmd_aprendi, "anota algo que surpreendeu (opcional, uma linha)")
+    x.add_argument("texto"); x.add_argument("--agente", required=True); x.add_argument("--missao")
+    x = novo("colheita", cmd_colheita, "leva aprendizados ao agents-skills").add_subparsers(dest="acao", required=True)
+    x.add_parser("status"); x.add_parser("catalogo"); x.add_parser("preparar")
+    y = x.add_parser("publicar"); y.add_argument("-m", "--mensagem", required=True)
+    y = x.add_parser("resolver"); y.add_argument("id")
+    g = y.add_mutually_exclusive_group(required=True); g.add_argument("--skill"); g.add_argument("--descartar")
+    y = x.add_parser("fechar"); y.add_argument("id", nargs="?"); y.add_argument("--linha", required=True)
+
+    novo("hook-stop", cmd_hook_stop, "uso interno: hook de fim de turno")
+    novo("pre-push", cmd_pre_push, "uso interno: hook do git")
+
+    a = p.parse_args(argv)
+    try:
+        return a.f(a) or 0
+    except (Erro, OSError) as e:
+        print(f"erro: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
