@@ -22,7 +22,7 @@ try:
 except ModuleNotFoundError:
     sys.exit("esquadrao requer Python 3.11 ou mais novo")
 
-VERSAO = "0.2.0"
+VERSAO = "0.3.0"
 AQUI = Path(__file__).resolve().parent.parent
 FONTE = (AQUI / "nucleo").is_dir()               # True no repo do setup, False no projeto
 NUCLEO = AQUI / "nucleo" if FONTE else AQUI
@@ -226,8 +226,15 @@ def gerar(r):
 
 def cmd_sync(a):
     r = raiz()
-    velhos = []
-    for rel, txt in gerar(r).items():
+    velhos, novos = [], gerar(r)
+    for d in (".claude/agents", ".codex/agents", ".opencode/agents"):    # agente que saiu da equipe
+        for p in sorted((r / d).glob("*")):
+            rel = p.relative_to(r).as_posix()
+            if p.is_file() and rel not in novos and GERADO in p.read_text("utf-8", "replace"):
+                velhos.append(rel)
+                if not a.check:
+                    p.unlink()
+    for rel, txt in novos.items():
         p = r / rel
         if not p.exists() or p.read_text("utf-8") != txt:
             velhos.append(rel)
@@ -499,7 +506,7 @@ def acao(pr, cfg):
     if pr.get("isDraft"):
         return "AGUARDAR", "draft, com o executor"
     if pr.get("mergeable") == "CONFLICTING":
-        return "CONFLITO", "lançar sergio-moro"
+        return "CONFLITO", "lançar ratinho"
     if ci == "falhou":
         return "CI_FALHOU", "devolver ao executor com o log"
     if ci == "pendente" or (ci == "nenhum" and cfg["git"].get("tem_ci")):

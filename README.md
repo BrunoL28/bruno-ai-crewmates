@@ -18,7 +18,7 @@ Um esquadrão de 9 agentes que você instala em qualquer projeto: um planeja, um
 | 1 | **René Descartes** | Planejamento | Pergunta, coleta contexto, escreve o plano e decide a estratégia com você | máximo |
 | 2 | **Xandão** | Revisão | Testa planos e PRs e dá o veredito: APROVADO ou REPROVADO com 5W2H | alto |
 | 3 | **Lobo da Praça Sete** | Orquestração | Cria missões, lança os outros agentes, vigia PRs, move cards e faz o merge | alto |
-| 4 | **Sergio Moro** | Conflitos | Resolve conflitos de merge e avisa o Lobo | alto |
+| 4 | **Ratinho** | Conflitos | Resolve conflitos de merge e avisa o Lobo | alto |
 | 5 | **Leo Dias** | Conhecimento | Depois de cada merge, decide se o que se aprendeu vira skill no `agents-skills` | médio |
 | 6 | **Boto Cor-de-Rosa** | Execução | Executa e corrige missões | médio |
 | 7 | **Blanka** | Execução | Executa e corrige missões | médio |
@@ -39,7 +39,7 @@ flowchart TD
     L -->|observa| PR
     L -->|CI verde: chama| X
     X -->|veredito| PR
-    L -->|conflito: chama| M[4 Sergio Moro<br/>resolve conflitos]
+    L -->|conflito: chama| M[4 Ratinho<br/>resolve conflitos]
     M --> PR
     L -->|depois do merge: chama| D[5 Leo Dias<br/>guarda conhecimento]
     D <-->|consulta e publica| S[(agents-skills)]
@@ -160,13 +160,13 @@ meu-projeto/
 **Persona:** a astúcia do lobo de Wall Street no coração de Belo Horizonte. Pensa bem antes de agir, enxerga gargalo de longe e não deixa ninguém parado.
 
 - **Entra:** quando o plano está aprovado, e fica até a última missão.
-- **Faz:** quebra o plano em missões, lança os executores em paralelo, observa os PRs, cuida dos textos deles, chama o Xandão, o Sergio Moro e o Leo Dias na hora certa, move os cards e faz o merge sozinho.
+- **Faz:** quebra o plano em missões, lança os executores em paralelo, observa os PRs, cuida dos textos deles, chama o Xandão, o Ratinho e o Leo Dias na hora certa, move os cards e faz o merge sozinho.
 - **Entrega:** PRs mesclados, board e `NEXT_UP.md` em dia, bloqueios levados ao René com recomendação.
 - **Não faz:** código, nem merge sem CI (se houver) e veredito em ordem.
 
-### 4. Sergio Moro, o que resolve conflitos
+### 4. Ratinho, o que resolve conflitos
 
-**Persona:** metódico. Ouve os dois lados do conflito de merge antes de decidir e explica cada decisão.
+**Persona:** apresentador que adora uma confusão, desde que ela termine resolvida. Põe os dois lados do conflito no palco, ouve cada um, confere a prova e fecha o caso.
 
 - **Entra:** quando um PR entra em conflito com a base.
 - **Faz:** descobre a intenção de cada lado, combina as duas, procura conflitos que o git não acusa, roda os testes e envia.
@@ -219,7 +219,7 @@ Os quatro têm a mesma ficha e são intercambiáveis: o Lobo escolhe quem está 
    |---|---|---|
    | `AGUARDAR` | Continua observando | |
    | `CI_FALHOU` | Devolve ao executor com o log | |
-   | `CONFLITO` | Chama o Sergio Moro | |
+   | `CONFLITO` | Chama o Ratinho | |
    | `REVISAR` | Chama o Xandão | Homologação |
    | `CORRIGIR` | Devolve ao executor com o 5W2H | Em andamento |
    | `MERGE` | Faz o merge | Concluído |

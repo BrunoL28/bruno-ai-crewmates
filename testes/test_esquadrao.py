@@ -105,6 +105,13 @@ class Instalacao(Base):
         self.assertIn("REGRA MINHA", a.read_text()); self.assertEqual(a.read_text().count("ESQUADRAO:START"), 1)
         self.e("sync", "--check")
 
+    def test_sync_remove_agente_que_saiu(self):
+        d = self.p / ".claude/agents"
+        (d / "antigo.md").write_text((d / "blanka.md").read_text()); (d / "meu.md").write_text("agente do usuario")
+        self.assertIn("antigo.md", self.e("sync", "--check", falha=True))
+        self.e("sync")
+        self.assertFalse((d / "antigo.md").exists()); self.assertTrue((d / "meu.md").exists())
+
     def test_doctor_cobra_perguntas(self):
         o = self.e("doctor", falha=True)
         self.assertIn("canal: ainda não perguntado", o)

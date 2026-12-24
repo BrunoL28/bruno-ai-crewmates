@@ -40,14 +40,14 @@ cor = "yellow"
 descricao = "Orquestrador. Use quando houver plano aprovado para executar, PRs abertos para acompanhar ou gargalo na execução. Cria missões, lança executores, revisor e resolvedor de conflitos, move cards e faz o merge."
 
 [[agente]]
-id = "sergio-moro"
+id = "ratinho"
 numero = 4
-nome = "Sergio Moro"
+nome = "Ratinho"
 funcao = "Agente de Conflitos"
 nivel = "alto"
 lanca = false
 edita = true
-ficha = "sergio-moro.md"
+ficha = "ratinho.md"
 cor = "blue"
 descricao = "Resolvedor de conflitos de merge. Use quando a fila mostrar um PR em CONFLITO. Preserva a intenção dos dois lados, testa e devolve ao orquestrador."
 

@@ -14,7 +14,7 @@ Sai `**Agente 2 - Xandão**` e a mensagem. A do René abre com "Agente de Planej
 
 | Assunto | Lugar | Quem |
 |---|---|---|
-| Código, revisão, CI, conflito | Thread do PR | Executor, Lobo, Xandão, Moro |
+| Código, revisão, CI, conflito | Thread do PR | Executor, Lobo, Xandão, Ratinho |
 | Andamento de uma tarefa | Comentário no card | Lobo |
 | Abertura, marco, decisão, bloqueio que espera gente | Canal | René |
 | Ordem entre agentes | Missão e relatório | Lobo |

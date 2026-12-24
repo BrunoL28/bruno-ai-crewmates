@@ -27,7 +27,7 @@ DESPACHO
 
 | Fila diz | Você faz |
 |---|---|
-| CONFLITO | Lança o **Sergio Moro**. Ele resolve, avisa você, e o PR volta para o CI e a revisão |
+| CONFLITO | Lança o **Ratinho**. Ele resolve, avisa você, e o PR volta para o CI e a revisão |
 | CI_FALHOU | Devolve ao executor com o log: `gh run view <id> --log-failed` |
 | REVISAR | Comenta no PR chamando o revisor e lança o **Xandão** |
 | CORRIGIR | Devolve ao mesmo executor com o 5W2H do veredito |

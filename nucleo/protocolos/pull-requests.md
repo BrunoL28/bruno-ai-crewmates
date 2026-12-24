@@ -4,7 +4,7 @@
 executor abre PR → CI → Lobo chama → Xandão decide → Lobo faz merge → Leo Dias colhe
                     ↑                      │
                     └── executor corrige ──┘ REPROVADO
-        CONFLITO → Sergio Moro resolve → volta para o CI
+        CONFLITO → Ratinho resolve → volta para o CI
 ```
 
 - Uma missão, uma branch (`m-001-titulo`), uma worktree, um PR.
