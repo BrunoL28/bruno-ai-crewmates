@@ -2,13 +2,64 @@
 
 Um esquadrão de 9 agentes que você instala em qualquer projeto: um planeja, um orquestra, quatro executam, um revisa, um resolve conflitos e um guarda o que foi aprendido. Funciona em **Claude Code, Codex e OpenCode**, e em qualquer outra harness que leia `AGENTS.md`.
 
-- [Como iniciar](#como-iniciar): [pelo comando](#opção-a-pelo-comando-spawn) ou [por prompt](#opção-b-por-prompt)
+- [A equipe](#a-equipe)
 - [Arquitetura](#arquitetura)
-- [Os agentes](#os-agentes)
+- [Como iniciar](#como-iniciar): [pelo comando](#opção-a-pelo-comando-spawn) ou [por prompt](#opção-b-por-prompt)
+- [Os agentes em detalhe](#os-agentes-em-detalhe)
 - [O loop, passo a passo](#o-loop-passo-a-passo)
 - [Regras garantidas por código](#regras-garantidas-por-código)
 - [Diferenças por harness](#diferenças-por-harness)
 - [Personalizar](#personalizar), [Limites](#limites) e [Desenvolver](#desenvolver)
+
+## A equipe
+
+| Nº | Agente | Função | O que faz no loop | Modelo |
+|---|---|---|---|---|
+| 1 | **René Descartes** | Planejamento | Pergunta, coleta contexto, escreve o plano e decide a estratégia com você | máximo |
+| 2 | **Xandão** | Revisão | Testa planos e PRs e dá o veredito: APROVADO ou REPROVADO com 5W2H | alto |
+| 3 | **Lobo da Praça Sete** | Orquestração | Cria missões, lança os outros agentes, vigia PRs, move cards e faz o merge | alto |
+| 4 | **Sergio Moro** | Conflitos | Resolve conflitos de merge e avisa o Lobo | alto |
+| 5 | **Leo Dias** | Conhecimento | Depois de cada merge, decide se o que se aprendeu vira skill no `agents-skills` | médio |
+| 6 | **Boto Cor-de-Rosa** | Execução | Executa e corrige missões | médio |
+| 7 | **Blanka** | Execução | Executa e corrige missões | médio |
+| 8 | **Manoel Gomes (Caneta Azul)** | Execução | Executa e corrige missões | médio |
+| 9 | **Vira-lata Caramelo** | Execução | Executa e corrige missões | médio |
+
+A persona de cada um está em [Os agentes em detalhe](#os-agentes-em-detalhe).
+
+## Arquitetura
+
+```mermaid
+flowchart TD
+    H([Você]) <-->|perguntas e decisões| R[1 René Descartes<br/>planeja]
+    R -->|plano para revisar| X[2 Xandão<br/>revisa e testa]
+    R -->|estratégia aprovada| L[3 Lobo da Praça Sete<br/>orquestra]
+    L -->|missões| E[6 a 9 Executores<br/>Boto, Blanka, Manoel, Caramelo]
+    E -->|código| PR[(Pull request + CI)]
+    L -->|observa| PR
+    L -->|CI verde: chama| X
+    X -->|veredito| PR
+    L -->|conflito: chama| M[4 Sergio Moro<br/>resolve conflitos]
+    M --> PR
+    L -->|depois do merge: chama| D[5 Leo Dias<br/>guarda conhecimento]
+    D <-->|consulta e publica| S[(agents-skills)]
+    S -.->|skills usadas no trabalho| E
+```
+
+São quatro ideias:
+
+1. **Três camadas.** O René é a sessão principal e o único que pergunta a você. Ele lança o Lobo, que lança os demais. Quem trava devolve um `BLOQUEIO` para cima, até alguém resolver ou chegar em você.
+2. **Quem faz não aprova.** Executor não faz merge. Revisor não corrige. O Lobo faz o merge, mas só do que o Xandão aprovou.
+3. **O estado mora no git, não na conversa.** Plano, missões e `NEXT_UP.md` são arquivos versionados, e a discussão do código fica no PR. Fechou a sessão, a próxima retoma.
+4. **O que se aprende volta.** Os agentes trabalham com as skills do `agents-skills`, e o Leo Dias devolve a ele o que valer a pena. O próximo projeto já começa sabendo.
+
+Cada agente se identifica em tudo o que publica: `Agente 2 - Xandão`. Os nomes são apelidos de função: os agentes não falam como as pessoas reais nem em nome delas.
+
+| Assunto | Onde acontece |
+|---|---|
+| Código, revisão, CI e conflito | Thread do PR |
+| Andamento da tarefa | Card no board (ou só na missão, se não houver board) |
+| Abertura, marcos, decisões e bloqueios | Canal (Slack, Teams...) |
 
 ## Como iniciar
 
@@ -84,53 +135,7 @@ meu-projeto/
 
 **Atualizar:** `git pull` no setup e `spawn` de novo no projeto. Configuração, missões, vereditos e anotações são mantidos.
 
-## Arquitetura
-
-```mermaid
-flowchart TD
-    H([Você]) <-->|perguntas e decisões| R[1 René Descartes<br/>planeja]
-    R -->|plano para revisar| X[2 Xandão<br/>revisa e testa]
-    R -->|estratégia aprovada| L[3 Lobo da Praça Sete<br/>orquestra]
-    L -->|missões| E[6 a 9 Executores<br/>Boto, Blanka, Manoel, Caramelo]
-    E -->|código| PR[(Pull request + CI)]
-    L -->|observa| PR
-    L -->|CI verde: chama| X
-    X -->|veredito| PR
-    L -->|conflito: chama| M[4 Sergio Moro<br/>resolve conflitos]
-    M --> PR
-    L -->|depois do merge: chama| D[5 Leo Dias<br/>guarda conhecimento]
-    D <-->|consulta e publica| S[(agents-skills)]
-    S -.->|skills usadas no trabalho| E
-```
-
-São quatro ideias:
-
-1. **Três camadas.** O René é a sessão principal e o único que pergunta a você. Ele lança o Lobo, que lança os demais. Quem trava devolve um `BLOQUEIO` para cima, até alguém resolver ou chegar em você.
-2. **Quem faz não aprova.** Executor não faz merge. Revisor não corrige. O Lobo faz o merge, mas só do que o Xandão aprovou.
-3. **O estado mora no git, não na conversa.** Plano, missões e `NEXT_UP.md` são arquivos versionados, e a discussão do código fica no PR. Fechou a sessão, a próxima retoma.
-4. **O que se aprende volta.** Os agentes trabalham com as skills do `agents-skills`, e o Leo Dias devolve a ele o que valer a pena. O próximo projeto já começa sabendo.
-
-Cada agente se identifica em tudo o que publica: `Agente 2 - Xandão`. Os nomes são apelidos de função: os agentes não falam como as pessoas reais nem em nome delas.
-
-| Assunto | Onde acontece |
-|---|---|
-| Código, revisão, CI e conflito | Thread do PR |
-| Andamento da tarefa | Card no board (ou só na missão, se não houver board) |
-| Abertura, marcos, decisões e bloqueios | Canal (Slack, Teams...) |
-
-## Os agentes
-
-| Nº | Nome | Função | Nível do modelo | Lança outros? |
-|---|---|---|---|---|
-| 1 | René Descartes | Planejamento | máximo | Sim |
-| 2 | Xandão | Revisão | alto | Não |
-| 3 | Lobo da Praça Sete | Orquestração | alto | Sim |
-| 4 | Sergio Moro | Conflitos | alto | Não |
-| 5 | Leo Dias | Conhecimento | médio | Não |
-| 6 | Boto Cor-de-Rosa | Execução | médio | Não |
-| 7 | Blanka | Execução | médio | Não |
-| 8 | Manoel Gomes (Caneta Azul) | Execução | médio | Não |
-| 9 | Vira-lata Caramelo | Execução | médio | Não |
+## Os agentes em detalhe
 
 ### 1. René Descartes, o que pensa
 
